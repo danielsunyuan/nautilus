@@ -23,44 +23,55 @@ accidental I/O. The hook is not OS-level network isolation. The 16 checks
 are independent of the earlier legacy Docker tests. When finished, remove
 only the scratch directory created by this invocation.
 
-## Mac ARM64 native gate
+## Native gate on both machines
 
-The target is Linux ARM64, CPython 3.13.18 in Debian Bookworm. Pins come from
+One runner serves both machines. Each has its own launcher, lock and pins:
+`arm64` for Docker Desktop on the Mac, `amd64` for Docker Desktop's WSL
+integration on Atlas. Never reuse one platform's wheel or image hash on the other.
+
+The target is Linux, CPython 3.13.18 in Debian Bookworm. Pins come from
 [Docker official image metadata](https://github.com/docker-library/repo-info/blob/master/repos/python/remote/3.13-slim-bookworm.md)
 for library/python:3.13-slim-bookworm. The script uses the platform manifest
 digest, not the rolling tag or the multi-architecture index.
 
 - ARM64/v8 manifest `sha256:251373b7c475f5f42f495b820558fab766b6fda7965d759d25db2f27ebbcc617`
-- Image config `sha256:a39364cda98a913d543afff8ba0ac39a95dda1319a292fd937a31edfa543c9aa`
+- ARM64 image config `sha256:a39364cda98a913d543afff8ba0ac39a95dda1319a292fd937a31edfa543c9aa`
+- AMD64 manifest `sha256:2250ab58be81eeb3fc8bf1aed26c0cf3f3067a82646d2d769e032613e7432d7f`
+- AMD64 image config `sha256:11d0a42701dbd7d12a4548bc957e3993ccd34533aec2da16e5fba379fe9078ac`
 - [PyPI rc12](https://pypi.org/project/nautilus-trader/2.0.0rc12/#files) wheel `nautilus_trader-2.0.0rc12-cp313-cp313-manylinux_2_34_aarch64.whl`
-- Wheel SHA-256 `4452d5c537acb86b5e1f584ec099ad85725024f46e90eec5d309d32688c96441`
+- ARM64 wheel SHA-256 `4452d5c537acb86b5e1f584ec099ad85725024f46e90eec5d309d32688c96441`
+- AMD64 wheel `nautilus_trader-2.0.0rc12-cp313-cp313-manylinux_2_34_x86_64.whl`
+- AMD64 wheel SHA-256 `61ecd2b0f2c8b3890532385325b969f7e9ac2d35354f615ed03680b689ec0fb7`
 
 The [published source manifest](https://github.com/nautechsystems/nautilus_trader/blob/4d66d0eaa2b7fb492e3684e8d38fb411f93bec9e/python/pyproject.toml)
 and [matching upstream lock](https://github.com/nautechsystems/nautilus_trader/blob/4d66d0eaa2b7fb492e3684e8d38fb411f93bec9e/python/uv.lock)
 declare no mandatory Python dependencies for the wheel. The standard-library
 evaluation uses no visualization extras, upstream development tools or legacy
-connector packages. This is a metadata review. Binary linkage, runtime imports
-and Docker checks are pending. The lock is ARM64-specific.
+connector packages. The build and both test stages check linkage and imports.
+Each lock is specific to one platform. Results are in RESULTS.md.
 
-### Hardened Mac launcher
+### Hardened launchers
 
 Use the independent launcher digest from the review. An edited checkout and
 its own README alone cannot establish trust. From the candidate root, the
 following verifies the launcher and checks the inputs without a Docker call.
-The second command runs the hardening suite using local synthetic fixtures.
+The second command runs the hardening suite, which covers both platforms on
+either machine using local synthetic fixtures. On Atlas, replace `arm64` with
+`amd64` and use its digest:
+`2736d348828250e13a2792f630e65d35c4769e281f02e669b60ab4d48d4eb5e4`.
 
 ```sh
 (
   set -eu
   cd evaluation/rc12
-  printf '%s  arm64\n' 699f3f0e95f4521e6d932490de3699d4157967163d884349b9c858308efe9dd1 |
+  printf '%s  arm64\n' b43bdb6680e423016904366216f3718c80238eb9da41ab8932d06278e30d77ee |
     /usr/bin/env -i PATH=/usr/bin:/bin HOME=/nonexistent /usr/bin/shasum -a 256 -c -
   /usr/bin/env -i PATH=/usr/bin:/bin HOME=/nonexistent /bin/sh arm64 review
-  /usr/bin/env -i PATH=/usr/bin:/bin HOME=/nonexistent /usr/bin/python3 -IBS test_arm64.py
+  /usr/bin/env -i PATH=/usr/bin:/bin HOME=/nonexistent /usr/bin/python3 -IBS test_runner.py
 )
 ```
 
-For the approved full evaluation on this Mac with Docker Desktop running,
+For the approved full evaluation with Docker Desktop running,
 use a fresh Terminal in the candidate root. Stop on any denied access. Do
 not enable permissions, sign in or change network settings to complete it.
 
@@ -68,13 +79,13 @@ not enable permissions, sign in or change network settings to complete it.
 (
   set -eu
   cd evaluation/rc12
-  printf '%s  arm64\n' 699f3f0e95f4521e6d932490de3699d4157967163d884349b9c858308efe9dd1 |
+  printf '%s  arm64\n' b43bdb6680e423016904366216f3718c80238eb9da41ab8932d06278e30d77ee |
     /usr/bin/env -i PATH=/usr/bin:/bin HOME=/nonexistent /usr/bin/shasum -a 256 -c -
   /usr/bin/env -i PATH=/usr/bin:/bin HOME=/nonexistent /bin/sh arm64 run
 )
 ```
 
-- The launcher checks the runner's SHA-256. The runner checks six local
+- The launcher checks the runner's SHA-256. The runner checks seven local
   inputs, ten staged files (including the extracted sports helper), the
   exact context inventory, and the lock and wheel bytes before build.
   After source changes, review the diff and update the corresponding pins,
@@ -83,8 +94,10 @@ not enable permissions, sign in or change network settings to complete it.
   restricted PATH and fresh Buildx state exclude user credential stores,
   shell proxy variables and custom builders. No Docker login or settings
   change. The desktop daemon retains its own system-level configuration.
-- Only this user's local `/Users/duan/.docker/run/docker.sock` is used.
-  Before either download, require a Linux ARM64 server and one running local
+- Only the local Docker Desktop socket is used: the user's own
+  `/Users/duan/.docker/run/docker.sock` on the Mac, or the root-owned
+  `/run/docker.sock` on Atlas. Before either download, require a Linux
+  server of the pinned architecture and one running local
   node on Buildx's built-in default docker driver. No builder bootstrap.
   Unrecognized inspect output fails closed.
 - Fetch public PyPI JSON and the one selected HTTPS wheel with curl,

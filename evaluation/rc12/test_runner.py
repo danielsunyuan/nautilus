@@ -7,11 +7,12 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from dataclasses import replace
 from pathlib import Path
 from unittest.mock import Mock, patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-import arm64_runner as runner
+import runner
 
 BUILDER = """Name: default
 Driver: docker
@@ -19,27 +20,35 @@ Nodes:
 Name: default
 Endpoint: default
 Status: running
-Platforms: linux/arm64, linux/amd64
+Platforms: {name}, linux/386
 """
 BLOB = b"synthetic test data"
 DIGEST = hashlib.sha256(BLOB).hexdigest()
-URL = "https://files.pythonhosted.org/packages/aa/bb/cc/" + runner.WHEEL
-ITEM = dict(filename=runner.WHEEL, url=URL, digests={"sha256": DIGEST},
-            yanked=False, packagetype="bdist_wheel")
 IID = "sha256:" + "a" * 64
 
 
-class Hardening(unittest.TestCase):
+class Hardening:
+    """Every check runs once per platform, on either machine."""
+    arch = None
+
     def setUp(self):
+        self.p = replace(runner.PLATFORMS[self.arch], sha=DIGEST)
+        self.other = "amd64" if self.arch == "arm64" else "arm64"
+        self.url = "https://files.pythonhosted.org/packages/aa/bb/cc/" + self.p.wheel
+        self.item = dict(filename=self.p.wheel, url=self.url, digests={"sha256": DIGEST},
+                         yanked=False, packagetype="bdist_wheel")
+        self.set_platform(self.p)
         scratch = tempfile.TemporaryDirectory(dir="/tmp")
         self.addCleanup(scratch.cleanup)
         self.tmp = Path(scratch.name)
         self.dest = self.tmp / "artifacts"
         self.dest.mkdir()
         self.env = runner.isolated_env(self.tmp)
-        digest = patch.object(runner, "SHA", DIGEST)
-        digest.start()
-        self.addCleanup(digest.stop)
+
+    def set_platform(self, platform):
+        active = patch.object(runner, "P", platform)
+        active.start()
+        self.addCleanup(active.stop)
 
     def test_isolation(self):
         with patch.dict(os.environ, {"DOCKER_HOST": "tcp://example.invalid", "HTTPS_PROXY": "stub",
@@ -53,12 +62,12 @@ class Hardening(unittest.TestCase):
         with patch.object(runner, "execute") as call:
             runner.docker(self.env, "version")
             self.assertEqual(call.call_args.args[2:6],
-                             ("--config", str(self.tmp / "docker"), "--host", runner.HOST))
+                             ("--config", str(self.tmp / "docker"), "--host", self.p.host))
 
     def test_runner_tamper(self):
-        shutil.copyfile(runner.ROOT / "arm64", self.tmp / "arm64")
-        (self.tmp / "arm64_runner.py").write_text("raise SystemExit(0)")
-        result = subprocess.run(["/bin/sh", "arm64", "review"], cwd=self.tmp, env=self.env,
+        shutil.copyfile(runner.ROOT / self.arch, self.tmp / self.arch)
+        (self.tmp / "runner.py").write_text("raise SystemExit(0)")
+        result = subprocess.run(["/bin/sh", self.arch, "review"], cwd=self.tmp, env=self.env,
                                 capture_output=True, text=True, timeout=10)
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("FAILED", result.stdout)
@@ -89,23 +98,30 @@ class Hardening(unittest.TestCase):
     def test_builders(self):
         sock = Mock()
         sock.is_symlink.return_value = False
-        sock.stat.return_value.st_uid = os.getuid()
-        with patch.object(runner, "SOCKET", sock), patch.object(runner, "docker") as docker:
-            docker.side_effect = ["linux/arm64", BUILDER]
+        sock.stat.return_value.st_uid = self.p.socket_uid
+        self.set_platform(replace(self.p, socket=sock))
+        builder = BUILDER.format(name=self.p.name)
+        with patch.object(runner, "docker") as docker:
+            docker.side_effect = [self.p.name, builder]
             runner.preflight(self.env)
             self.assertEqual(docker.call_args.args[1:4], ("buildx", "inspect", "default"))
             self.assertNotIn("--bootstrap", docker.call_args.args)
-            devices = BUILDER + "Devices:\n Name: device\n Automatically allowed: false\n"
-            docker.side_effect = ["linux/arm64", devices]
+            devices = builder + "Devices:\n Name: device\n Automatically allowed: false\n"
+            docker.side_effect = [self.p.name, devices]
             runner.preflight(self.env)
-            for suspect in [devices + "Name: second\n", BUILDER.replace("docker", "docker-container"),
-                            BUILDER.replace("Endpoint: default", "Endpoint: ssh://example.invalid"),
-                            BUILDER.replace("running", "stopped"), BUILDER.replace("arm64", "386"),
-                            BUILDER + "Name: second\n", "unrecognized"]:
-                docker.side_effect = ["linux/arm64", suspect]
+            for suspect in [devices + "Name: second\n", builder.replace("docker", "docker-container"),
+                            builder.replace("Endpoint: default", "Endpoint: ssh://example.invalid"),
+                            builder.replace("running", "stopped"),
+                            builder.replace(self.p.name, "linux/" + self.other),
+                            builder + "Name: second\n", "unrecognized"]:
+                docker.side_effect = [self.p.name, suspect]
                 with self.subTest(info=suspect), self.assertRaises(RuntimeError):
                     runner.preflight(self.env)
-            docker.side_effect = ["linux/amd64"]
+            docker.side_effect = ["linux/" + self.other]
+            with self.assertRaises(RuntimeError):
+                runner.preflight(self.env)
+            sock.stat.return_value.st_uid = self.p.socket_uid + 1
+            docker.side_effect = [self.p.name, builder]
             with self.assertRaises(RuntimeError):
                 runner.preflight(self.env)
 
@@ -113,19 +129,19 @@ class Hardening(unittest.TestCase):
         with patch.object(runner, "preflight", side_effect=RuntimeError("denied")), \
              patch.object(runner, "download") as download, patch.object(runner, "docker") as docker:
             with self.assertRaisesRegex(RuntimeError, "denied"):
-                runner.main(["run"])
+                runner.main([self.arch, "run"])
             download.assert_not_called()
             docker.assert_not_called()
 
     def test_metadata(self):
-        self.assertEqual(runner.wheel_url({"urls": [ITEM]}), URL)
-        for delta in [dict(yanked=True), dict(url=URL.replace("https:", "http:")),
-                      dict(url=URL.replace(".org", ".org.invalid")), dict(filename="other"),
+        self.assertEqual(runner.wheel_url({"urls": [self.item]}), self.url)
+        for delta in [dict(yanked=True), dict(url=self.url.replace("https:", "http:")),
+                      dict(url=self.url.replace(".org", ".org.invalid")), dict(filename="other"),
                       dict(digests={"sha256": "bad"}), dict(packagetype="sdist")]:
             with self.subTest(delta=delta), self.assertRaises(RuntimeError):
-                runner.wheel_url({"urls": [{**ITEM, **delta}]})
+                runner.wheel_url({"urls": [{**self.item, **delta}]})
         with self.assertRaises(RuntimeError):
-            runner.wheel_url({"urls": [ITEM, ITEM]})
+            runner.wheel_url({"urls": [self.item, self.item]})
 
     def test_fetch(self):
         def fixture(env, *args, **kwargs):
@@ -134,16 +150,16 @@ class Hardening(unittest.TestCase):
             self.assertIn("--max-filesize", args)
             out = args[-2]
             if args[-1] == runner.METADATA:
-                out.write_text(json.dumps({"urls": [ITEM]}))
+                out.write_text(json.dumps({"urls": [self.item]}))
             else:
-                self.assertEqual(args[-1], URL)
+                self.assertEqual(args[-1], self.url)
                 out.write_bytes(BLOB)
             return "200"
         with patch.object(runner, "execute", side_effect=fixture), patch.object(runner, "docker") as docker:
             runner.fetch(self.env, self.dest)
-            docker.assert_called_once_with(self.env, "pull", "--platform", "linux/arm64", runner.BASE,
+            docker.assert_called_once_with(self.env, "pull", "--platform", self.p.name, self.p.base,
                                            timeout=300, capture=False)
-            self.assertEqual((self.dest / runner.WHEEL).read_bytes(), BLOB)
+            self.assertEqual((self.dest / self.p.wheel).read_bytes(), BLOB)
             with self.assertRaises(RuntimeError):
                 runner.fetch(self.env, self.dest)
 
@@ -158,24 +174,24 @@ class Hardening(unittest.TestCase):
             docker.assert_not_called()
 
     def test_base_pin(self):
-        good = f"linux/arm64|{runner.CONFIG}|{runner.BASE}"
+        good = f"{self.p.name}|{self.p.config}|{self.p.base}"
         with patch.object(runner, "docker") as docker:
             docker.return_value = good
             runner.verify_base(self.env)
-            for part in ("arm64", runner.CONFIG, runner.BASE):
+            for part in (self.p.name, self.p.config, self.p.base):
                 docker.return_value = good.replace(part, "wrong")
                 with self.assertRaises(RuntimeError):
                     runner.verify_base(self.env)
 
     def test_wrong_wheel(self):
         ctx = runner.stage(self.env)
-        (self.dest / runner.WHEEL).write_bytes(b"incorrect")
+        (self.dest / self.p.wheel).write_bytes(b"incorrect")
         with patch.object(runner, "docker") as docker, self.assertRaisesRegex(RuntimeError, "mismatch"):
             runner.check(self.env, ctx, self.dest)
         docker.assert_not_called()
 
     def test_tag_checks_and_boundaries(self):
-        (self.dest / runner.WHEEL).write_bytes(BLOB)
+        (self.dest / self.p.wheel).write_bytes(BLOB)
         calls = []
         def fake_docker(env, *args, **kwargs):
             calls.append(args[:2])
@@ -183,6 +199,8 @@ class Hardening(unittest.TestCase):
                 return next(replies)
             if args[:2] == ("buildx", "build"):
                 self.assertEqual(args[2:4], ("--builder", "default"))
+                self.assertEqual(args[args.index("--platform") + 1], self.p.name)
+                self.assertIn("BASE=" + self.p.base, args)
                 self.assertIn("--network=none", args)
                 self.assertNotIn("-t", args)
                 args[args.index("--iidfile") + 1].write_text(IID)
@@ -209,6 +227,14 @@ class Hardening(unittest.TestCase):
     def test_command_timeout(self):
         with self.assertRaises(subprocess.TimeoutExpired):
             runner.execute(self.env, "/bin/sleep", "2", timeout=0.05)
+
+
+class Arm64(Hardening, unittest.TestCase):
+    arch = "arm64"
+
+
+class Amd64(Hardening, unittest.TestCase):
+    arch = "amd64"
 
 
 if __name__ == "__main__":

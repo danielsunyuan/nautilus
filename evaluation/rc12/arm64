@@ -4,8 +4,8 @@ set -eu
 unset CDPATH
 PATH=/usr/bin:/bin
 cd "$(dirname "$0")"
-test -f arm64_runner.py && test ! -L arm64_runner.py || exit 1
-runner=cb57c9bd7832ef5cb7bb3dbff0e2e50ca56b4750e0b8afe75d3425e77230681c
-printf '%s  arm64_runner.py\n' "$runner" |
+test -f runner.py && test ! -L runner.py || exit 1
+runner=c855107bbb6a69446e24c0ab32615016ec980f7e4768166a894805185a487c03
+printf '%s  runner.py\n' "$runner" |
   /usr/bin/env -i PATH=/usr/bin:/bin HOME=/nonexistent /usr/bin/shasum -a 256 -c -
-exec /usr/bin/env -i PATH=/usr/bin:/bin HOME=/nonexistent /usr/bin/python3 -IBS arm64_runner.py "$@"
+exec /usr/bin/env -i PATH=/usr/bin:/bin HOME=/nonexistent /usr/bin/python3 -IBS runner.py arm64 "$@"
