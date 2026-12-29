@@ -146,6 +146,8 @@ def stage(env):
     require(ctx.parent == Path(env["TMPDIR"]) and ctx.name.startswith("nautilus-rc12."),
             "Unexpected context location")
     verify_tree(ctx, CONTEXT)
+    for path in ctx.iterdir():
+        path.chmod(0o644)  # COPY keeps modes. Do not depend on the host umask or checkout.
     print("PASS source and staged context checksums", flush=True)
     return ctx
 

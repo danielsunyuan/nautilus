@@ -5,7 +5,7 @@ unset CDPATH
 PATH=/usr/bin:/bin
 cd "$(dirname "$0")"
 test -f runner.py && test ! -L runner.py || exit 1
-runner=c855107bbb6a69446e24c0ab32615016ec980f7e4768166a894805185a487c03
+runner=1a1854a3fed32f5a150dd8c3e6bb25499a73bd904d19c36e34ed2aad84fc0ff2
 printf '%s  runner.py\n' "$runner" |
   /usr/bin/env -i PATH=/usr/bin:/bin HOME=/nonexistent /usr/bin/shasum -a 256 -c -
 exec /usr/bin/env -i PATH=/usr/bin:/bin HOME=/nonexistent /usr/bin/python3 -IBS runner.py amd64 "$@"

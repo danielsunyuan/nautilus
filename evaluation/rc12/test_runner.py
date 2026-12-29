@@ -95,6 +95,12 @@ class Hardening:
         with self.assertRaisesRegex(RuntimeError, "mismatch"):
             runner.verify_tree(ctx, runner.CONTEXT)
 
+    def test_context_modes_ignore_host_umask(self):
+        # COPY keeps modes, and the image's test user must be able to read the sources.
+        self.addCleanup(os.umask, os.umask(0o077))
+        ctx = runner.stage(self.env)
+        self.assertEqual({p.stat().st_mode & 0o777 for p in ctx.iterdir()}, {0o644})
+
     def test_builders(self):
         sock = Mock()
         sock.is_symlink.return_value = False

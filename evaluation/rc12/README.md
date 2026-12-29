@@ -58,13 +58,13 @@ following verifies the launcher and checks the inputs without a Docker call.
 The second command runs the hardening suite, which covers both platforms on
 either machine using local synthetic fixtures. On Atlas, replace `arm64` with
 `amd64` and use its digest:
-`2736d348828250e13a2792f630e65d35c4769e281f02e669b60ab4d48d4eb5e4`.
+`da4d07de5a27803898d086793f4b4ccb5f81c8f83643fe1dff0a4a21ef66d7c0`.
 
 ```sh
 (
   set -eu
   cd evaluation/rc12
-  printf '%s  arm64\n' b43bdb6680e423016904366216f3718c80238eb9da41ab8932d06278e30d77ee |
+  printf '%s  arm64\n' febed9ccc4326468f7a0c12a0f1a4f2ea32b847e466cc78b5cc56d885c6764ec |
     /usr/bin/env -i PATH=/usr/bin:/bin HOME=/nonexistent /usr/bin/shasum -a 256 -c -
   /usr/bin/env -i PATH=/usr/bin:/bin HOME=/nonexistent /bin/sh arm64 review
   /usr/bin/env -i PATH=/usr/bin:/bin HOME=/nonexistent /usr/bin/python3 -IBS test_runner.py
@@ -79,7 +79,7 @@ not enable permissions, sign in or change network settings to complete it.
 (
   set -eu
   cd evaluation/rc12
-  printf '%s  arm64\n' b43bdb6680e423016904366216f3718c80238eb9da41ab8932d06278e30d77ee |
+  printf '%s  arm64\n' febed9ccc4326468f7a0c12a0f1a4f2ea32b847e466cc78b5cc56d885c6764ec |
     /usr/bin/env -i PATH=/usr/bin:/bin HOME=/nonexistent /usr/bin/shasum -a 256 -c -
   /usr/bin/env -i PATH=/usr/bin:/bin HOME=/nonexistent /bin/sh arm64 run
 )
