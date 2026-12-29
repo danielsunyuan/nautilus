@@ -1,0 +1,11 @@
+#!/bin/sh
+# The reviewed outer SHA-256 is in README.md. Do not regenerate pins at runtime.
+set -eu
+unset CDPATH
+PATH=/usr/bin:/bin
+cd "$(dirname "$0")"
+test -f arm64_runner.py && test ! -L arm64_runner.py || exit 1
+runner=cb57c9bd7832ef5cb7bb3dbff0e2e50ca56b4750e0b8afe75d3425e77230681c
+printf '%s  arm64_runner.py\n' "$runner" |
+  /usr/bin/env -i PATH=/usr/bin:/bin HOME=/nonexistent /usr/bin/shasum -a 256 -c -
+exec /usr/bin/env -i PATH=/usr/bin:/bin HOME=/nonexistent /usr/bin/python3 -IBS arm64_runner.py "$@"

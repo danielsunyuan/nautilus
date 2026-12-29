@@ -1,0 +1,21 @@
+#!/bin/sh
+# Build an allowlisted context in a new directory. No Compose or working-tree inputs
+# outside this directory. Pin strategy sources to the v3 commit, even on later branches.
+set -eu
+cd "$(dirname "$0")"
+base=e8b60a2c54efe00c94501de3deefcaddc9712a96
+out=$(mktemp -d "${TMPDIR:-/tmp}/nautilus-rc12.XXXXXXXX")
+trap 'rm -rf "$out"' EXIT
+for name in crypto_5m_strategy_library sports_strategy_library \
+    weather_daily_temperature_strategy_library weather_ensemble_strategy_library sentinel_signal_models
+do
+    git --no-replace-objects cat-file blob "$base:examples/live/polymarket/$name.py" > "$out/$name.py"
+done
+# Keep the sports library's pure comparison helper and exclude its external fetcher.
+git --no-replace-objects cat-file blob "$base:examples/live/polymarket/sports_odds_client.py" > "$out/odds.source"
+sed -n '/^def has_clv_edge(/,/^async def fetch_implied_prob(/{ /^async def/!p; }' \
+    "$out/odds.source" > "$out/sports_odds_client.py"
+rm "$out/odds.source"
+cp bridge.py test_offline.py native.py Dockerfile "$out/"
+trap - EXIT
+printf '%s\n' "$out"

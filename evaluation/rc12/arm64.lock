@@ -1,0 +1,3 @@
+# Linux aarch64, CPython 3.13 only. No visualization or development extras.
+# https://pypi.org/project/nautilus-trader/2.0.0rc12/#files
+nautilus-trader==2.0.0rc12 --hash=sha256:4452d5c537acb86b5e1f584ec099ad85725024f46e90eec5d309d32688c96441
