@@ -1,5 +1,57 @@
 # Docker services
 
+## Offline connector verification
+
+From the repository root, build a separate local tag for the same Dockerfile used
+by `papertrade` and `ibkr-paper`. The build downloads dependencies. The final
+check runs without networking and uses mock transports and client constructors.
+It needs no environment files, Gateway, Docker socket mount or trading account.
+
+```bash
+docker build -f .docker/nautilus_trader.dockerfile -t nautilus-connectors:check .
+docker run --rm --network none nautilus-connectors:check python -I /opt/check_connectors.py
+```
+
+Expect four PASS lines for Polymarket and IBKR data and execution factories.
+Repeat on each target architecture. This verifies package loading and factory
+wiring only. It does not test login, market data subscriptions or order handling.
+
+### Nine offline connector tests
+
+Run these commands in Mac Terminal from the root of the same checkout used
+to build `nautilus-connectors:check`. Keep its `uv.lock` and `tests/` at the
+matching revision. The commands use Docker Desktop's `desktop-linux` context
+and the Linux Python 3.13 runtime. No Compose services or credentials are needed.
+
+**Prepare the verification image once.** Skip this step for an offline rerun
+if the matching `nautilus-connectors:verify` image is already local. The build
+may download six hash-checked wheels from PyPI. It leaves the runtime tag intact.
+
+```bash
+docker --context desktop-linux image inspect nautilus-connectors:check >/dev/null && \
+docker --context desktop-linux build --pull=false \
+  -f .docker/verify-connectors.dockerfile \
+  -t nautilus-connectors:verify .
+```
+
+**Run offline.** The image's default command selects the tests. Mount only
+`tests/` so Python imports Nautilus from the installed wheel. The read-only
+mount includes the recorded Polymarket JSON and IBKR mock fixtures.
+
+```bash
+docker --context desktop-linux run --rm \
+  --pull=never --network none --read-only \
+  --tmpfs /tmp --cap-drop ALL --security-opt no-new-privileges \
+  --mount "type=bind,src=$PWD/tests,dst=/verify/tests,readonly" \
+  nautilus-connectors:verify
+```
+
+Require exit code 0 and **9 passed** with no skips. Two cases check Polymarket
+book snapshots and fill timestamps. IBKR contributes one futures option
+parsing case and six market order conversions. These nine are separate from
+the four factory checks above. They do not exercise a running Gateway,
+authentication, subscriptions or broker-side order processing.
+
 ## Workspace container
 
 Use the `workspace` service as the default development environment. This avoids

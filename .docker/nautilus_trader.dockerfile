@@ -32,7 +32,9 @@ RUN UV_VERSION=$(bash scripts/uv-version.sh) && curl -LsSf https://astral.sh/uv/
 
 # Install package requirements
 COPY uv.lock pyproject.toml build.py ./
-RUN uv sync --no-install-package nautilus_trader --extra polymarket
+RUN uv export --frozen --no-default-groups --no-emit-project \
+    --extra polymarket --extra ib --extra docker -o /tmp/runtime.txt && \
+    uv pip install --system --require-hashes -r /tmp/runtime.txt
 
 # Build nautilus_trader
 COPY Cargo.toml ./
@@ -43,8 +45,7 @@ RUN CARGO_BUILD_JOBS=2 cargo build --lib --release --all-features
 COPY nautilus_trader ./nautilus_trader
 COPY README.md ./
 RUN uv build --wheel
-RUN uv pip install --system dist/*.whl "py-clob-client>=0.34.6,<1.0.0" && \
-    python3 -c "import py_clob_client; import nautilus_trader.adapters.polymarket"
+RUN uv pip install --system --no-deps dist/*.whl && uv pip check --system
 RUN find /usr/local/lib/python3.13/site-packages -name "*.pyc" -exec rm -f {} \;
 
 # Final application image
@@ -52,3 +53,7 @@ FROM base AS application
 
 COPY --from=builder /usr/local/lib/python3.13/site-packages /usr/local/lib/python3.13/site-packages
 COPY --from=builder /usr/local/bin/ /usr/local/bin/
+
+# Exercise the installed wheel, without a source mount, credentials or network.
+COPY .docker/check_connectors.py /opt/check_connectors.py
+RUN --network=none python -I /opt/check_connectors.py
