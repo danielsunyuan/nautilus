@@ -1,5 +1,9 @@
 # Nautilus 2.0.0rc12 offline evaluation
 
+**Status, 29 December 2026:** the Mac (ARM64) version is working. It builds and
+passes every offline check. The Atlas (AMD64) build passes the same checks. Live
+connections, market data and orders have not been tested. See [RESULTS.md](RESULTS.md).
+
 This directory is a separate application against the published wheel. The parent
 source tree still builds 1.x. Keep it off the Python import path. Do not use the
 parent Compose services, legacy wheels, old lockfile or account configuration.
