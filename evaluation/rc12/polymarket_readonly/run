@@ -1,0 +1,58 @@
+#!/bin/bash
+# No service, build, pull, or ambient account environment.
+set -euo pipefail
+cd -- "$(dirname -- "$0")"
+source ../platform.sh
+image=$rc12
+base=(docker run --rm -i --pull=never --read-only --cap-drop=ALL
+      --security-opt=no-new-privileges --pids-limit=64 --memory=768m
+      --user=65534:65534 --ulimit core=0 --platform="$platform"
+      --mount "type=bind,src=$PWD/probe.py,dst=/probe/probe.py,readonly"
+      --entrypoint /usr/bin/env)
+py=(-i /usr/bin/timeout -k 2s 45s /usr/local/bin/python -IB)
+network=bridge
+if [[ ${1:-} == --vpn ]]; then
+   shift
+   case ${1:-} in
+     identity|positions|market|discover) network=$(../vpn/manage route) || exit 1 ;;
+     *) echo "Select discover, market, identity or positions explicitly" >&2; exit 2 ;;
+   esac
+   [[ $network =~ ^container:[0-9a-f]{64}$ ]] || exit 1
+fi
+[[ $# -le 1 ]] || { echo "Unexpected arguments" >&2; exit 2; }
+case "${1:-test}" in
+ test|grammar)
+   "${base[@]}" --network=none --mount "type=bind,src=$PWD/discover.py,dst=/probe/discover.py,readonly" --mount "type=bind,src=$PWD/test_probe.py,dst=/probe/test_probe.py,readonly" \
+     "$image" "${py[@]}" - "${1:-test}" <<'PY'
+import ast, hashlib, sys
+from pathlib import Path
+if sys.argv.pop() == "grammar":
+    print(sys.executable, sys.version.split()[0])
+    for name in ("probe.py", "test_probe.py", "discover.py"):
+        path = Path("/probe", name)
+        with path.open("rb") as f:
+            data = f.read(32769)
+        assert len(data) == path.stat().st_size <= 32768
+        ast.parse(data, filename=name)
+        print(name, len(data), hashlib.sha256(data).hexdigest(), "grammar_ok")
+else:
+    import runpy
+    sys.path.insert(0, "/probe")
+    runpy.run_path("/probe/test_probe.py", run_name="__main__")
+PY
+   ;;
+ discover)
+   "${base[@]}" --network="$network" --mount "type=bind,src=$PWD/discover.py,dst=/probe/discover.py,readonly" \
+     "$image" "${py[@]}" /probe/discover.py
+   ;;
+ identity|positions|market)
+   # Dedicated public mapping file only. No path or value in docker args.
+   file=polymarket-fund.json
+   if [[ $1 == market ]]; then file=polymarket-market.json; fi
+   cfg="$config/$file"
+   private_input "$cfg" ||
+     { echo "blocked=missing_or_unsafe_$file"; exit 2; }
+   "${base[@]}" --network="$network" "$image" "${py[@]}" /probe/probe.py "$1" < "$cfg"
+   ;;
+ *) echo 'usage: ./run [--vpn] [grammar|test|discover|market|identity|positions]' >&2; exit 2 ;;
+esac

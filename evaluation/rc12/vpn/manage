@@ -1,0 +1,120 @@
+#!/bin/bash
+# Separate optional VPN. No implicit client startup.
+set -euo pipefail
+set +x
+cd -- "$(dirname -- "$0")"
+source ../platform.sh
+name=rc12-nordvpn
+image_ref="rc12-nordvpn:6.2.1-${platform#linux/}"
+image=$(docker image inspect --format '{{.Id}}' "$image_ref" 2>/dev/null) ||
+  { echo "Missing $image_ref. See README.md." >&2; exit 1; }
+[[ $(docker image inspect --format '{{.Os}}/{{.Architecture}}' "$image") == "$platform" ]] || exit 1
+health='nordvpn status 2>/dev/null | grep -q "Status: *Connected" && nordvpn settings 2>/dev/null | grep -Eiq "kill switch: *(enabled|on)" && ip link show nordlynx >/dev/null 2>&1 && ip -4 route get 1.1.1.1 | grep -qw nordlynx'
+owned() {
+  id=$(docker inspect --type container --format '{{.Id}}' "$name" 2>/dev/null) || return 1
+  [[ $(docker inspect --format '{{.Image}} {{index .Config.Labels "rc12.role"}}' "$id") == "$image vpn-only" ]]
+}
+ready() {
+  owned && [[ $(docker inspect --format '{{.State.Health.Status}}' "$id") == healthy ]] &&
+    docker exec "$id" /bin/sh -c "$health"
+}
+capture() (
+  umask 077
+  out="$config/logs"
+  mkdir -p "$out"
+  file=$(mktemp "$out/daemon-$(date -u +%Y%m%dT%H%M%SZ)-XXXXXX")
+  # Whitelist constant event names only, never raw logs or connection details.
+  docker exec "$id" cat /var/log/nordvpn/daemon.log | awk '
+    /TelioError: InvalidKey/ {print NR, "telio_invalid_key"}
+    /context deadline exceeded/ {print NR, "deadline_exceeded"}
+    /Err\(NotStarted\)/ {print NR, "telio_not_started"}
+    /[Ff]ailed to connect/ {print NR, "connect_failed"}
+    /[Kk]ill [Ss]witch set to enabled/ {print NR, "killswitch_enabled"}
+    /[Dd]aemon started/ {print NR, "daemon_started"}
+    /[Cc]onnect.*[Ee]vent.*CONNECTED/ {print NR, "connection_event"}
+    END {print NR, "lines_scanned"}' >"$file"
+  echo "Filtered daemon events: $file"
+)
+case ${1:-status} in
+ up)
+   if owned; then ready && { echo connected; exit 0; }; echo "Existing VPN not ready"; exit 1; fi
+   private_input "$config/nordvpn.token" || { echo "Missing private nordvpn.token"; exit 1; }
+   if ! docker network inspect rc12-vpn-only >/dev/null 2>&1; then
+     docker network create --driver bridge rc12-vpn-only >/dev/null
+   fi
+   [[ $(docker network inspect --format '{{.Driver}} {{len .Containers}}' rc12-vpn-only) == "bridge 0" ]] || exit 1
+   id=$(docker run -d --rm --pull=never --name "$name" --label rc12.role=vpn-only \
+     --cap-add NET_ADMIN --device /dev/net/tun --security-opt no-new-privileges \
+     --sysctl net.ipv6.conf.all.disable_ipv6=0 --network rc12-vpn-only --health-cmd "$health" --health-interval 10s --health-timeout 6s \
+     --health-start-period 90s --health-retries 2 --entrypoint /bin/sh "$image" \
+     -c '/etc/init.d/nordvpn start >/dev/null 2>&1 && exec sleep infinity')
+   trap 'capture || true; docker stop -t 5 "$id" >/dev/null 2>&1 || true' EXIT
+   for i in {1..25}; do
+     if docker exec "$id" nordvpn status >/dev/null 2>&1; then break; fi
+     sleep 1
+   done
+   docker exec "$id" nordvpn status >/dev/null 2>&1 || { echo daemon_not_ready; exit 1; }
+   docker exec -i "$id" /bin/sh -c '
+     set -eu
+     IFS= read -r key || test -n "$key"
+     timeout 30 nordvpn login --token "$key" >/dev/null 2>&1 || { echo login_failed; exit 1; }
+     unset key
+     timeout 15 nordvpn set protocol nordlynx >/dev/null 2>&1 || { echo protocol_failed; exit 1; }
+
+     nordvpn set autoconnect off >/dev/null 2>&1
+     result=$(timeout 50 nordvpn connect 2>&1) || {
+       case "$result" in
+         *[Ll]og*in*) echo connect_login_required;;
+         *[Ii]nternet*) echo connect_no_internet;;
+         *[Dd][Nn][Ss]*) echo connect_dns_error;;
+         *[Ss]ubscription*) echo connect_subscription_error;;
+         *[Ff]irewall*) echo connect_firewall_error;;
+         *[Ss]erver*) echo connect_server_error;;
+         *[Pp]ermission*) echo connect_permission_error;;
+         *) echo connect_failed;;
+       esac
+       exit 1
+     }
+     timeout 15 nordvpn set killswitch on >/dev/null 2>&1 || { echo killswitch_failed; exit 1; }
+   ' < "$config/nordvpn.token"
+   for i in {1..20}; do
+     if ready; then trap - EXIT; capture || echo "Diagnostic capture unavailable" >&2; echo "VPN healthy; no clients started"; exit 0; fi
+     sleep 1
+   done
+   echo "VPN health check failed"; exit 1 ;;
+ status)
+   if ! owned; then echo "VPN absent"; exit 1; fi
+   docker inspect --format 'VPN {{.State.Status}} {{.State.Health.Status}} restart={{.HostConfig.RestartPolicy.Name}}' "$id"
+   ready ;;
+ down)
+   owned || { echo "No managed VPN"; exit 1; }
+   docker stop -t 10 "$id" >/dev/null ;;
+ verify)
+   ready || { echo "VPN unavailable"; exit 1; }
+   for mode in default bound; do
+     args=()
+     if [[ $mode == bound ]]; then args=(--interface nordlynx); fi
+     docker exec "$id" curl --noproxy '*' --max-time 12 -fsS ${args[@]+"${args[@]}"} https://api.nordvpn.com/v1/helpers/ips/insights |
+       /usr/bin/python3 -IBS -c 'import json, sys; data=json.load(sys.stdin); ok=data.get("protected") is True and bool(data.get("ip")); print(sys.argv[1], "protected=",ok); sys.exit(0 if ok else 1)' "$mode"
+   done
+   ready ;;
+ route)
+   ready || { echo "VPN unavailable; no client started" >&2; exit 1; }
+   printf 'container:%s\n' "$id" ;;
+ check|selftest)
+   if [[ $1 == selftest ]]; then
+     id=$(docker run -d --rm --pull=never --network none --no-healthcheck --cap-drop ALL --entrypoint /bin/sleep "$image" 60)
+     trap 'docker stop -t 1 "$id" >/dev/null' EXIT
+   else
+     ready || { echo "VPN unavailable; no client started"; exit 1; }
+   fi
+   vpn_ns=$(docker exec "$id" readlink /proc/self/ns/net)
+   client_ns=$(docker run --rm --pull=never --network "container:$id" --read-only \
+     --cap-drop ALL --security-opt no-new-privileges --entrypoint /usr/bin/env "$rc12" \
+     -i /usr/local/bin/python -IB -c 'import os,importlib.metadata as m; from nautilus_trader.adapters import polymarket; assert m.version("nautilus_trader")=="2.0.0rc12"; print(os.readlink("/proc/self/ns/net"))')
+   [[ "$client_ns" == "$vpn_ns" ]] || exit 1
+   if [[ $1 == selftest ]]; then echo "PASS offline rc12 shared network namespace"; exit 0; fi
+   ready || exit 1
+   echo "rc12 shares the healthy VPN namespace" ;;
+ *) echo "Usage: $0 up|status|verify|check|selftest|down" >&2; exit 2 ;;
+esac

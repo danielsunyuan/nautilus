@@ -1,5 +1,7 @@
 # Nautilus 2.0.0rc12 offline evaluation
 
+See [optional read-only connectivity](vpn/README.md) for the separate opt-in checks.
+
 **Status, 29 December 2026:** the Mac (ARM64) version is working. It builds and
 passes every offline check. The Atlas (AMD64) build passes the same checks. Live
 connections, market data and orders have not been tested. See [RESULTS.md](RESULTS.md).
